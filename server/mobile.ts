@@ -14,7 +14,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import { isPlanTool } from '../web/plan.ts';
-import { DATA_DIR, getEvents, getTask, listTasks, shownTasks, tasksVersion, type ChatEvent, type Task } from './store.ts';
+import { DATA_DIR, getEvents, getTask, listTasks, ownerOnlyTask, shownTasks, tasksVersion, type ChatEvent, type Task } from './store.ts';
 import { archivePage, archiveQuery, listOf, slimTask } from './tasklist.ts';
 import { can } from './authz.ts';
 import { LOCAL_CTX, type Ctx } from './ctx.ts';
@@ -28,6 +28,7 @@ import { failed, jsonCached, jsonCachedBy, requestUrl } from './routes/router.ts
 import { toWire } from './publictask.ts';
 import { closeStreamsFor, openStream, recheckStreams } from './mobilestream.ts';
 import { idempotent, IDEMPOTENT_SERVER_HEADER, tapBody } from './idempotency.ts';
+import { notePhoneOpen } from './clipboard.ts';
 import { forgetPhoneSeen, notePhoneSeen, notifyTest, previewOf, registerPhone, removeDevice } from './push.ts';
 import { quietAway, viewOf } from '../web/view.ts';
 import { allAccountsOf, approve, deny, end, fail as failGrant, grantsOf, providers, removeAccount, retry as retryGrant } from './vault.ts';
@@ -254,7 +255,7 @@ export function phoneTokenReply(ctx: Ctx, mobileTarget: string | null): { status
   if (ctx.actor.kind === 'agent' || ctx.via) return { status: 403, body: { error: 'Only the person\'s own phone asks for its token.' } };
   const r = phoneToken(ctx);
   if (!r.ok) return { status: r.status, body: { error: r.error } };
-  if (!mobileTarget) return { status: 409, body: { error: 'This server is not on the Taskdesk network: pair with the QR code of Settings › Phone app (⇧I) instead.' } };
+  if (!mobileTarget) return { status: 409, body: { error: 'This server is not on the Taskdesk network: pair with the QR code of Settings › Environments › Taskdesk network › Add a phone (⇧I) instead.' } };
   return { status: 200, body: { token: r.token, target: mobileTarget } };
 }
 
@@ -336,7 +337,7 @@ export function allowed(method: string, parts: string[]): boolean {
   if ((parts[1] === 'me' || parts[1] === 'people') && parts.length === 2) return method === 'GET';
   // The Bots section and a Bot's stat tiles (hiring stays on the web; a Bot's settings are task actions below).
   if (parts[1] === 'bots' && parts.length === 2) return method === 'GET';
-  // Places: the list (for the new task, a move and Settings › Devices and places), and as on the web adding an SSH
+  // Places: the list (for the new task, a move and Settings › Environments), and as on the web adding an SSH
   // place, removing one and the default (routes/places.ts lets only an admin change them).
   if (parts[1] === 'places') return parts.length === 2 ? method === 'GET' || method === 'POST' : method === 'POST' && ((parts.length === 3 && parts[2] === 'default') || (parts.length === 4 && parts[3] === 'remove'));
   // The Taskdesk network (routes/mesh.ts): the person's devices, a one-time invite link for a new one, and removing one.
@@ -344,13 +345,13 @@ export function allowed(method: string, parts: string[]): boolean {
   // Shares: a link to the server's own page on another port opens by sharing that port first (web/netlinks.ts `port`).
   // Settings › Environments › Shared links: the list (GET /api/mesh/shares) and Stop (DELETE /api/mesh/shares/<id>).
   if (parts[1] === 'mesh') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && parts[2] === 'shares' && method === 'GET') || (parts.length === 3 && (parts[2] === 'join' || parts[2] === 'shares') && method === 'POST') || (parts.length === 4 && (parts[2] === 'devices' || parts[2] === 'shares') && method === 'DELETE');
-  // Settings › AI models › Preferred AI model: the model new tasks start on, or Automatic (routes/accounts.ts).
+  // Settings › AI providers › Preferred AI model: the model new tasks start on, or Automatic (routes/accounts.ts).
   if (parts[1] === 'use' && parts.length === 2) return method === 'POST';
   // Settings › Passwords and keys: the person's own vaults as the web lists them (no secrets: those stay sealed), a
   // new vault, an import from an export file (its preview first), and copying a connected vault in (and stopping that
   // sync). Revealing a password or a code stays off this list: the phone opens its own sealed copy (/api/vault/passwords).
   if (parts[1] === 'passwords') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && method === 'POST' && ['vault', 'preview', 'import', 'copy', 'stop-sync'].includes(parts[2]));
-  // Settings › Your computer › Your Chrome: whether the Chrome extension is connected, Reload and Disconnect (connecting
+  // Settings › Agent browser › Your Chrome: whether the Chrome extension is connected, Reload and Disconnect (connecting
   // and installing it happen on the computer).
   if (parts[1] === 'chromebridge') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && (parts[2] === 'reload' || parts[2] === 'rotate') && method === 'POST');
   // Settings › Your computer › Import from your computer: what the computer has (connectors, keys, memory, rules, git),
@@ -360,7 +361,7 @@ export function allowed(method: string, parts: string[]): boolean {
   if (parts[1] === 'accounts' && parts.length === 2) return method === 'GET';
   // POST: add a provider from the phone (below).
   if (parts[1] === 'providers' && parts.length === 2) return method === 'GET' || method === 'POST';
-  // Settings › Usage and costs: list price, actually paid, subscriptions and the breakdowns (read only; the route scopes it: admins
+  // Settings › AI cost: what you pay, by provider, per day, person and task (read only; the route scopes it: admins
   // see everyone, others their own tasks). Picking an account's plan (POST /api/usage/plan) stays on the web.
   if (parts[1] === 'usage' && parts.length === 2) return method === 'GET';
   // The models of every provider (ids and labels only): the model picker of a new task and of a task.
@@ -390,14 +391,17 @@ export function allowed(method: string, parts: string[]): boolean {
   if (parts[1] === 'projects' && parts.length === 2) return method === 'GET';
   // The phone can write specific personal settings through their dedicated routes.
   if (parts[1] === 'settings' && parts.length === 3 && (parts[2] === 'working-chip' || parts[2] === 'voice' || parts[2] === 'bug-offers' || parts[2] === 'language' || parts[2] === 'time-zone' || parts[2] === 'name' || parts[2] === 'names-in-app-language')) return method === 'POST';
-  // Settings › Tasks and replies: the person's own switches and default folder (routes/settings.ts), one lean route.
+  // Settings › Sessions: the person's own switches and default folder (routes/settings.ts), one lean route.
   if (parts[1] === 'settings' && parts.length === 3 && parts[2] === 'personal') return method === 'GET' || method === 'POST';
-  // Settings › Dictation: the person's languages, dictionary and snippets (routes/speech.ts), nothing else of the speech API.
+  // Settings › Voice: the person's languages, dictionary and snippets (routes/speech.ts), nothing else of the speech API.
   if (parts[1] === 'speech' && parts.length === 3 && parts[2] === 'prefs') return method === 'GET' || method === 'POST';
   // Settings › Profile › Profile picture (shared server only: the route answers 404 elsewhere).
   if (parts[1] === 'profile-picture' && parts.length === 2) return method === 'GET' || method === 'POST';
   // The favourite models of the model picker (the same list on every device): read and save the whole list.
   if (parts[1] === 'settings' && parts.length === 3 && parts[2] === 'favorites') return method === 'GET' || method === 'POST';
+  // clipboard_set (clipboard.ts): the phone takes the newest clip while it is open, or the one a notification's Copy names.
+  if (parts[1] === 'clipboard') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && method === 'GET') || (parts.length === 4 && parts[3] === 'copied' && method === 'POST');
+  if (parts[1] === 'settings' && parts.length === 3 && parts[2] === 'clipboard') return method === 'POST';
   // Settings › Maintenance (routes/care.ts, docs/care.md): the status and the person's own care settings.
   if (parts[1] === 'care') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && parts[2] === 'settings' && method === 'POST');
   // Bug reports to the Taskdesk team (routes/reports.ts): the list, a preview, sending, an offered report.
@@ -422,7 +426,7 @@ export function allowed(method: string, parts: string[]): boolean {
   // Issues (routes/issues.ts): the list, one issue, a new one and changes to one; groups, labels, delete and the
   // Linear import stay on the web.
   if (parts[1] === 'issues') return parts.length === 2 ? method === 'GET' || method === 'POST' : parts.length === 3 && !['groups', 'labels', 'restore', 'import'].includes(parts[2]) && (method === 'GET' || method === 'POST');
-  // Settings › Server on the phone: the version this server runs and how far it is behind (both modes), and on a
+  // Settings › Maintenance on the phone: the version this server runs and how far it is behind (both modes), and on a
   // server its updates: the state, Update now (everyone of the server), channel and automatic updates (the route lets
   // only an admin change those two; routes/update.ts).
   if ((parts[1] === 'version' || parts[1] === 'track') && parts.length === 2) return method === 'GET';
@@ -456,7 +460,7 @@ export function allowed(method: string, parts: string[]): boolean {
   // Settings › Chat apps › Telegram, Slack, Discord, Email (routes/channels.ts): the state, connecting the bot (its
   // key goes to the server, never back), a link code, who may write, Disconnect. Person only in the route.
   if (parts[1] === 'channels') return (parts.length === 3 && method === 'GET') || (parts.length === 4 && method === 'POST' && ['setup', 'link', 'allow', 'unlink'].includes(parts[3]));
-  // Settings › Keys (routes/secrets.ts): the keys with their state (names, levels, checks; never a value), a new key or
+  // Settings › Passwords and keys › Keys (routes/secrets.ts): the keys with their state (names, levels, checks; never a value), a new key or
   // a new value (set), delete, its level, a check and its title. Reveal stays off this list: a key's value never goes
   // to the phone.
   if (parts[1] === 'secrets') return (method === 'GET' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'needs'))) || (method === 'POST' && parts.length === 3 && ['set', 'delete', 'level', 'check', 'title'].includes(parts[2]));
@@ -734,6 +738,8 @@ export function mobileHandler(api: ApiHandler, media: Handler, whois: Whois = ta
         // Tells the phone this server dedups repeated sends (idempotency.ts), so it may send a lost one again.
         res.setHeader(IDEMPOTENT_SERVER_HEADER, '1');
         if (!(url.pathname.startsWith('/api/push/remove'))) notePhoneSeen(ctx.person);
+        // The phone app is open right now: clipboard_set sends its text there (clipboard.ts).
+        notePhoneOpen(ctx.person);
         const limit = url.pathname === '/api/dictate' || url.pathname === '/api/voice' ? AUDIO_LIMIT : url.pathname === '/api/upload' ? UPLOAD_LIMIT : BODY_LIMIT;
         if (Number(req.headers['content-length'] ?? 0) > limit) return json(res, 413, { error: 'Too large' });
         const method = req.method ?? 'GET';
@@ -753,9 +759,11 @@ export function mobileHandler(api: ApiHandler, media: Handler, whois: Whois = ta
         // Built once per change of a task (store.ts tasksVersion) for all phones: they poll every 4 s each. The
         // previews follow the task's changes too (push.ts previewOf, cached by updatedAt).
         // A project's chats (`?project=`, Projects): the web's route below, scoped to the person's own chats there.
-        if (url.pathname === '/api/tasks' && method === 'GET' && !url.searchParams.has('project')) return void jsonCachedBy(req, res, `phone|${url.searchParams.get('archived') ?? ''}`, tasksVersion(), () => listOf(shownTasks().filter((t) => !quietAway(t, viewOf(t))), url).map(listed));
+        // An Inbox conversation the person wrote into is shown, but only to its owner (ownerOnlyTask): hence one list per person.
+        const phoneTasks = () => shownTasks().filter((t) => !ownerOnlyTask(t) || ctx.person === null || t.owner === ctx.person);
+        if (url.pathname === '/api/tasks' && method === 'GET' && !url.searchParams.has('project')) return void jsonCachedBy(req, res, `phone|${ctx.person ?? ''}|${url.searchParams.get('archived') ?? ''}`, tasksVersion(), () => listOf(phoneTasks().filter((t) => !quietAway(t, viewOf(t))), url).map(listed));
         if (url.pathname === '/api/tasks/archive' && method === 'GET') {
-          const page = archivePage(shownTasks(), archiveQuery(url));
+          const page = archivePage(phoneTasks(), archiveQuery(url));
           return void jsonCached(req, res, { tasks: page.tasks.map(listed), next: page.next });
         }
         // One task (a push or a link to a task the list has not loaded, e.g. an archived one).
@@ -830,7 +838,7 @@ export function mobileUpgrade(liveView: LiveViewUpgrade, whois: Whois = tailscal
 /** The Tailscale address the iPhone listener is bound to now (null: off, no Tailscale, or failed). */
 let bound: string | null = null;
 /** The Tailscale listener is up: the pairing QR code (`pairLink`) needs its address. A server only on the Taskdesk
- *  network pairs phones with the network's phone invite link instead (Settings › Phone app, ⇧I, and Settings › Environments;
+ *  network pairs phones with the network's phone invite link instead (Settings › Environments › Taskdesk network › Add a phone, ⇧I;
  *  caps.ts `has('iphone')`, `phoneItemFor`). */
 export const mobileListening = () => bound !== null;
 

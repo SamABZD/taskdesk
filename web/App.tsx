@@ -1,4 +1,6 @@
 import { ariaKeys, keyText, modKey } from "./keys.ts";
+import { setCustomKeys, type KeyAction } from "./keymap.ts";
+import { KeybindingsPage } from "./Keybindings.tsx";
 import { keyAway } from "./surface.tsx";
 import { StarPrompt, StarTick } from "./StarPrompt.tsx";
 import { noteSent } from "./star.ts";
@@ -21,18 +23,18 @@ import { chatLoadError, openChatToLoad, reloadOnReconnect } from "./chatload.ts"
 import { CHAT_TAIL } from "./chattail.ts";
 import { reportError } from "./errors.ts";
 import { OPEN_FIND, fold, hasFolded } from "./find.ts";
+import { TO_NEWEST } from "./ChatScroll.tsx";
 import { hasPr, prQuery } from "./prs.ts";
 import { askArchive, foundInArchive, type ArchiveFound } from "./tasksearch.ts";
 import {
   AccountSwitch,
   TaskModel,
   CommandPalette,
-  Help,
   RemindDialog,
   type PaletteCommand,
 } from "./dialogs.tsx";
-import { AddServerDialog, SERVER_PICK_KEY, ServerSwitcher, serverCommands, serverKeyLabel, useServers } from "./ServerSwitch.tsx";
-import { here, setMode } from "./mode.ts";
+import { AddServerDialog, SERVER_PICK_KEY, serverCommands, serverKeyLabel, useServers } from "./ServerSwitch.tsx";
+import { here, isServerMode, setMode } from "./mode.ts";
 import { VOICE_CANCEL, VOICE_RETRY, VOICE_SETTING } from "./Voice.tsx";
 import { getCaps, has, setCaps, type Caps, type ServerCaps } from "./caps.ts";
 import { canNotify, newInNeedsInput, notifyNew, notifyTeammate } from "./notify.ts";
@@ -92,7 +94,7 @@ import { getLang, langOf, serverText, setLang, t as tr, useLang, type Lang, uiLo
 import { ProviderWizard } from "./ProviderWizard.tsx";
 import { LOAD_MACHINE, LoadPage } from "./Load.tsx";
 import { Logins, SIGNIN_CHANNEL, SIGNIN_POPUP, popupFor } from "./Logins.tsx";
-import { CHROME_BRIDGE_EVENT, MAC_EVENT, MacDialog, PendingComputerNotice, SITE_LOGINS_EVENT, closingText, openMacLog, SiteLoginRequests, MAC_TASKS, USE_MAC, refreshMac, useMac } from "./Mac.tsx";
+import { CHROME_BRIDGE_EVENT, MAC_EVENT, MacDialog, ComputerPlacement, YourChrome, PendingComputerNotice, SITE_LOGINS_EVENT, closingText, openMacLog, SiteLoginRequests, MAC_TASKS, USE_MAC, refreshMac, useMac } from "./Mac.tsx";
 import { PeoplePage } from "./People.tsx";
 import { BugReport, type ReportOpen } from "./BugReport.tsx";
 import { clientInfo, statusText, takeScreenshot } from "./bugreport.ts";
@@ -101,13 +103,15 @@ import { CHANNEL_CHOICES, channelName, failureState, kindLabel, nightlyLine, REP
 import { behindNotice, UPDATE_COMMAND } from "./behind.ts";
 import { autoHideMs, ended, serverBefore, serverFeed, type ServerBefore, type UpdateFeed } from "./updateprogress.ts";
 import { Toast, type ToastState } from "./Toast.tsx";
+import { ClipToast } from "./ClipToast.tsx";
+import { CLIP_EVENT } from "./clipboard.ts";
 import { UpdatePanel } from "./UpdateProgress.tsx";
 import { AppsBox, appsToShow } from "./AppsBox.tsx";
 import { FEATURES, featureOfSection, featureOn, passwordsEntry, type Feature, type FeatureSettings } from "./features.ts";
 import { WhatsAppPage, waStateText } from "./WhatsApp.tsx";
 import { MessengerPage } from "./Messenger.tsx";
 import { SetupRail, useSetupChecklist } from "./SetupChecklist.tsx";
-import { OPEN_PASSWORDS, OPEN_SECRET } from "./secretlink.tsx";
+import { newSecret, OPEN_PASSWORDS, OPEN_SECRET } from "./secretlink.tsx";
 import { GithubSettings } from "./GithubSettings.tsx";
 import { ImportComputer } from "./ImportComputer.tsx";
 import { vaultAction } from "./PasswordVaults.tsx";
@@ -146,7 +150,7 @@ import { BrowserNotify, WebPushRow, LinkWhere, NameField, ProfilePictureField, S
 import { appendStream, clearStream } from "./streamstore.ts";
 import { watchDictationEdits } from "./dictlearn.ts";
 import { history as undoHistory, isMuted, quote, record, recordCant, undoLast } from "./undo.ts";
-import { SideHide } from "./SideHide.tsx";
+import { SideHiddenRows, SideHide } from "./SideHide.tsx";
 import { readHidden, setHidden, SIDE_HIDDEN_KEY, SIDE_ROW_NAME, SIDE_ROWS, type SideRow } from "./sidehide.ts";
 import { canResume, KeptUnsent, patches, TaskActions, useOptimisticEvents, useOptimisticTasks } from "./optimistic.ts";
 import { doneInInbox, stepFromLeft, upNext } from "./inbox.ts";
@@ -210,7 +214,6 @@ import { lazyPage } from "./lazypage.tsx";
 const DesignGallery = lazyPage(() => import("./DesignGallery.tsx").then((m) => m.DesignGallery));
 const VoicePage = lazyPage(() => import("./VoiceSettings.tsx").then((m) => m.VoicePage));
 const Onboarding = lazyPage(() => import("./Onboarding.tsx").then((m) => m.Onboarding));
-const EnvironmentsPage = lazyPage(() => import("./EnvironmentsMap.tsx").then((m) => m.EnvironmentsPage));
 const ModelsPage = lazyPage(() => import("./ModelsPage.tsx").then((m) => m.ModelsPage));
 const UsagePage = lazyPage(() => import("./Usage.tsx").then((m) => m.UsagePage));
 const PairPhone = lazyPage(() => import("./PairPhone.tsx").then((m) => m.PairPhone));
@@ -354,6 +357,15 @@ const store = {
     }
   },
 };
+
+/** Settings › Chat apps: each messenger's own mark on a small white tile (web/public/channels, as the Inbox), Email a mail icon. */
+function ChatLogo({ id }: { id: "whatsapp" | "telegram" | "slack" | "discord" | "email" }) {
+  return (
+    <span className="ib-ch logo chat-logo" aria-hidden>
+      {id === "email" ? I.mailUnread() : <img src={`/channels/${id}.svg`} alt="" draggable={false} />}
+    </span>
+  );
+}
 
 export function App() {
   const [serverTasks, setTasks] = useState<Task[]>([]);
@@ -508,7 +520,6 @@ export function App() {
   const takeDraft = useCallback((draft: Draft) => {
     setWaiting((list) => list.filter((d) => d !== draft));
   }, []);
-  const [help, setHelp] = useState(false);
   // Report a bug (web/BugReport.tsx): open with its picture, taken before the dialog shows.
   const [report, setReport] = useState<ReportOpen | null>(null);
   // The add-provider wizard (ProviderWizard.tsx), from ⌘K and the model picker's +.
@@ -528,7 +539,7 @@ export function App() {
   const [bugGithub, setBugGithub] = useState<{ repo: string; login: string | null } | null>(null);
   const [starOnSignIn, setStarOnSignIn] = useState(true);
   const [linkPicker, setLinkPicker] = useState(false);
-  // Settings (⌘,): one screen with every setting. The old dialogs (⇧A, ⇧M, ⇧L, ⇧D, ⇧I) are its sections now:
+  // Settings (⌘,): one screen with every setting. The old dialogs (⇧A, ⇧M, ⇧D, ⇧I) are its sections now:
   // their open flags say which section shows, and closing one closes Settings.
   // The big screens are pages with an address (web/route.ts): #/settings/<id>, #/setup, #/welcome, #/bots,
   // #/bots/new, #/bots/<id>. A reload keeps the page; Back and Esc go back. Opening one pushes it on the history,
@@ -584,13 +595,18 @@ export function App() {
   );
   const opener = (id: SettingsId) => (v: boolean) => setSettings(v ? id : null);
   // Settings beside the chat (⇧⌘,, the button in Settings' top bar): in the column right of the chat instead of over
-  // the whole window, so the task stays readable while a setting changes. Kept on this device; with no task open or
-  // on a phone Settings takes the window as before.
-  const [settingsBeside, setSettingsBesidePref] = useState(() => store.get("settings-beside") === "1");
-  const setSettingsBeside = useCallback((on: boolean) => {
-    store.set("settings-beside", on ? "1" : "0");
-    setSettingsBesidePref(on);
-  }, []);
+  // the whole window, so the task stays readable while a setting changes. Only for one opening: an agent that opens
+  // Settings for the person (open_artifact #/settings/…) or the person's own ⇧⌘, / beside button. Every other way in
+  // (⌘,, the profile menu, a link) opens full screen; closing Settings ends it. With no task open or on a phone
+  // Settings takes the window as before.
+  const [settingsBeside, setSettingsBeside] = useState(false);
+  // Ends with the opening: only when Settings goes from open to closed (it is set just before Settings opens).
+  const settingsOpen = !!settings;
+  const settingsWasOpen = useRef(settingsOpen);
+  useEffect(() => {
+    if (settingsWasOpen.current && !settingsOpen) setSettingsBeside(false);
+    settingsWasOpen.current = settingsOpen;
+  }, [settingsOpen]);
   const setSettingsBesideRef = useRef(setSettingsBeside);
   const setSettingsRef = useRef(setSettings);
   setSettingsRef.current = setSettings;
@@ -624,7 +640,7 @@ export function App() {
     return m;
   }, [inbox]);
   const listPage = todosPage || laterPage || flowsPage || inboxPage;
-  // New scheduled task (⇧⌘E, ⌘K, the Scheduled page's button): New task with its Repeat picker open (web/Repeat.tsx).
+  // New scheduled task (⌘K, the Scheduled page's button; ⇧⌘E on New task turns Repeat on): New task with its Repeat picker open (web/Repeat.tsx).
   const newScheduled = useCallback(() => {
     openRepeat();
     setCreating(true);
@@ -769,12 +785,9 @@ export function App() {
     setFeatureSet((cur) => ({ ...cur, [f]: on }));
     void api.saveSettings({ features: { [f]: on } }).catch(() => {});
   };
-  // Passwords is off until a vault exists, but its page is always listed on a server (passwordsEntry, "Off"), else the
-  // first vault could never be made: whoever goes there (Settings, the setup checklist's "Open passwords", a link, ⌘K,
-  // an agent's "Settings › Passwords and keys") turns it on instead of landing on General.
+  // Passwords is off until a vault exists, but its page is always listed (passwordsEntry, "Off" on a server): Keys is a
+  // page inside it on every app, and the first vault is made there with the switch on top of the page.
   const pwEntry = passwordsEntry(server, passwordsOn);
-  /** Keys is a tab of Passwords and keys only while Passwords is on; else its own page. */
-  const keysTab = !!pwEntry && passwordsOn;
   // The Inbox and the messengers are the same: a module that is off has no page in the lists, so whoever goes there (a
   // link, the setup list, ⌘K, a key, an agent's "Settings › WhatsApp") turns it on: an off module is never a dead end.
   const routeSection = route.page === "settings" ? route.section : null;
@@ -782,7 +795,8 @@ export function App() {
   const routeFeatureOn = routeFeature ? featOn(routeFeature) : true;
   useEffect(() => {
     if (!featuresLoaded || !routeFeature || routeFeatureOn) return;
-    if (routeFeature === "passwords" && !server) return;
+    // Passwords and keys holds Keys too: opening the page to reach a key never turns Passwords on (its switch does).
+    if (routeFeature === "passwords") return;
     setFeature(routeFeature, true);
   }, [server, featuresLoaded, routeFeature, routeFeatureOn]); // eslint-disable-line react-hooks/exhaustive-deps
   // Multiplayer (people.json on a shared server): who I am and the other people. Single-user: nothing changes.
@@ -830,6 +844,7 @@ export function App() {
   // newly lands in Needs you.
   const [bringToFront, setBringToFront] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
+  const [clipboardOn, setClipboardOn] = useState(true);
   const [showBots, setShowBots] = useState(true);
   // Sidebar rows hidden on this device (web/sidehide.ts): the eye button on a row's hover, ⌘K "Sidebar: hide …".
   const [sideHidden, setSideHidden] = useState<SideRow[]>(() => readHidden(store.get(SIDE_HIDDEN_KEY)));
@@ -840,7 +855,7 @@ export function App() {
   // ⇧M in multiplayer shows the person's connectors; "Per folder" opens the folder rules.
   const folderRules = settings === "folders";
   const setFolderRules = useMemo(() => opener("folders"), []); // eslint-disable-line react-hooks/exhaustive-deps
-  // ⇧L Logins (multiplayer): my connector logins and keys; brokenLogins (the server's broken list) reloads the shared count (accessNeeds), which the sidebar shows.
+  // Logins (multiplayer, ⇧M): my connector logins and keys; brokenLogins (the server's broken list) reloads the shared count (accessNeeds), which the sidebar shows.
   const loginsOpen = settings === "logins";
   // ⌘K "Connector level…": Connectors opens with the first row's level form.
   const [loginsLevel, setLoginsLevel] = useState(false);
@@ -874,7 +889,7 @@ export function App() {
       }
     }
     setConnectorNotice({ ok, text: ok ? tr("{name}: signed in. Your sessions use it from their next turn.", { name }) : `${name}: ${q.get("error") || tr("the sign-in did not finish.")}` });
-    // Started from Logins (⇧L): back there; else ⇧M.
+    // Started from Logins: back there; else Connectors.
     if (store.get("loginsReturn") === name) {
       store.set("loginsReturn", "");
       setLoginsOpen(true);
@@ -895,7 +910,7 @@ export function App() {
   const loadNeedsRef = useRef(loadNeeds);
   loadNeedsRef.current = loadNeeds;
   useEffect(() => loadNeeds(), [brokenLogins, loadNeeds]);
-  // A key's name elsewhere (Connectors, AI models) opens it on Settings › Keys (secretlink.tsx).
+  // A key's name elsewhere (Connectors, AI providers) opens it on Settings › Passwords and keys › Keys (secretlink.tsx).
   useEffect(() => {
     const on = () => setSettings("secrets");
     window.addEventListener(OPEN_SECRET, on);
@@ -931,6 +946,7 @@ export function App() {
         setFullContext(s.fullContext === true);
         setBringToFront(s.bringToFront === true);
         setVoiceOn(s.voice !== false);
+        setClipboardOn(s.clipboard !== false);
         setShowBots(s.bots !== false);
         // The UI language is the person's own (server); localStorage only makes the first paint right.
         if (s.language) setLang(langOf(s.language));
@@ -1368,7 +1384,7 @@ export function App() {
     desktopUpdater()?.appVersion?.().then((v) => setDesktopVersion(v ?? null)).catch(() => {});
   }, []);
   // The desktop app tells the server its own version and channel, for the Versions list of every device (server/devices.ts).
-  // Re-checks on window focus, updater events, and when opening Settings › Updates and system › Versions so an edit to the channel
+  // Re-checks on window focus, updater events, and when opening Settings › Maintenance › Versions so an edit to the channel
   // file outside the UI shows up without restarting (#1347).
   const reportDesktopRef = useRef<((force?: boolean) => Promise<boolean>) | null>(null);
   if (!reportDesktopRef.current) {
@@ -1777,11 +1793,11 @@ export function App() {
       flash((e as Error).message);
     }
   }, [bugOffers, flash]);
-  // Settings › Updates and system › Versions (web/devices.ts): which version runs where, per device, read each time the page opens.
+  // Settings › Maintenance › Versions (web/devices.ts): which version runs where, per device, read each time the page opens.
   // Refresh this desktop app's channel from disk first so a channel edited outside the UI shows up right away (#1347).
   const [devices, setDevices] = useState<SeenDevice[] | null>(null);
   useEffect(() => {
-    if (settings !== "general") return;
+    if (settings !== "care") return;
     let live = true;
     void (reportDesktopRef.current?.(true) ?? Promise.resolve(false)).finally(() =>
       api
@@ -1801,7 +1817,7 @@ export function App() {
   // Settings › Maintenance (docs/care.md): one status call, loaded while the section is open (every 30 s).
   const [care, setCare] = useState<CareStatus | null>(null);
   useEffect(() => {
-    if (settings !== "care" && settings !== "general") return;
+    if (settings !== "care") return;
     let live = true;
     const load = () => api.care().then((c) => live && setCare(c)).catch(() => {});
     load();
@@ -1928,13 +1944,28 @@ export function App() {
       .then(() => {
         window.dispatchEvent(new Event(VOICE_SETTING));
         window.dispatchEvent(new Event("taskdesk:connected"));
-        say(on ? tr("Voice input is on: the mic, ⌃⌥R and hold fn.") : tr("Voice input is off on all your devices. Turn it back on in Settings › Tasks and replies."));
+        say(on ? tr("Voice input is on: the mic, ⌃⌥R and hold fn.") : tr("Voice input is off on all your devices. Turn it back on in Settings › Voice."));
       })
       .catch((e) => {
         setVoiceOn(!on);
         flash((e as Error).message);
       });
   }, [voiceOn, flash]);
+
+  // "Agents may use the clipboard" (clipboard_set, server/clipboard.ts): each person's own, on all their devices.
+  const toggleClipboard = useCallback(() => {
+    const on = !clipboardOn;
+    record(tr(on ? "{name} on" : "{name} off", { name: tr("Agents may use the clipboard") }), () => togglesRef.current.toggleClipboard());
+    const say: typeof flash = isMuted() ? () => {} : flash;
+    setClipboardOn(on);
+    api
+      .setClipboard(on)
+      .then(() => say(on ? tr("Agents may put text into your clipboard.") : tr("Agents no longer put text into your clipboard.")))
+      .catch((e) => {
+        setClipboardOn(!on);
+        flash((e as Error).message);
+      });
+  }, [clipboardOn, flash]);
 
   // "Show Bots": each person's own; the caps are read again so the Bots UI comes or goes at once.
   const toggleShowBots = useCallback(() => {
@@ -1947,7 +1978,7 @@ export function App() {
       .saveSettings({ bots: on })
       .then(() => {
         window.dispatchEvent(new Event("taskdesk:connected"));
-        say(on ? tr("Bots are on.") : tr("Bots are off for you. Your Bots keep waking up; turn them back on in Settings › Tasks and replies."));
+        say(on ? tr("Bots are on.") : tr("Bots are off for you. Your Bots keep waking up; turn them back on in Settings › Sessions."));
       })
       .catch((e) => {
         setShowBots(!on);
@@ -1969,7 +2000,7 @@ export function App() {
   hideSideRowRef.current = hideSideRow;
   const sideShown = (row: SideRow) => !sideHidden.includes(row);
 
-  togglesRef.current = { toggleAwake, toggleOnlyMine, toggleAutoNext, toggleKeyHints, toggleSound, toggleBugOffers, toggleSameTask, toggleQuietFyi, toggleBringToFront, toggleVoice, toggleShowBots, toggleWorkingTab };
+  togglesRef.current = { toggleAwake, toggleOnlyMine, toggleAutoNext, toggleKeyHints, toggleSound, toggleBugOffers, toggleSameTask, toggleQuietFyi, toggleBringToFront, toggleVoice, toggleClipboard, toggleShowBots, toggleWorkingTab };
   const startNow = useCallback(
     (t: Task) =>
       api
@@ -2328,10 +2359,13 @@ export function App() {
         } else if (msg.type === "logins") {
           // My logins changed (server/logins.ts): the sidebar warning, and a notice when something newly broke.
           setBrokenLogins(Number(msg.broken) || 0);
-          if (msg.notice) flashRef.current(serverText(`Login needs you: ${msg.notice} · ⇧L`));
+          if (msg.notice) flashRef.current(serverText(`Login needs you: ${msg.notice} · ⇧M`));
         } else if (msg.type === "inbox") {
           // The Inbox changed (server/inbox.ts): the page and the sidebar's count read it again.
           window.dispatchEvent(new Event(INBOX_EVENT));
+        } else if (msg.type === "clipboard") {
+          // An agent's clipboard_set (server/clipboard.ts): ClipToast writes it (desktop app) or offers Copy (browser).
+          window.dispatchEvent(new CustomEvent(CLIP_EVENT, { detail: msg }));
         } else if (msg.type === "settings") {
           // My settings changed (server/settings.ts): read them again, so a change made elsewhere applies at once.
           window.dispatchEvent(new Event(SETTINGS_EVENT));
@@ -2382,6 +2416,11 @@ export function App() {
           // another task's agent never takes the person to its task (that felt like a jump to a random task).
           // `from`: the task whose agent asked (server/tools.ts `ui`).
           const from = String(msg.from ?? "");
+          // A widget page (server/tools.ts `widget`) also opens beside the chat, where there is room: on a phone or a
+          // narrow window the preview would take the chat's place, so it stays in the chat only.
+          // A widget of a task not on screen (a Bot, a scheduled run, the chat) waits in that task's Preview list: no
+          // note, no switch of the side panel (widgets come often and unasked, unlike the agent's open_artifact).
+          if (msg.widget && (window.matchMedia("(max-width: 700px)").matches || String(msg.from ?? msg.taskId ?? "") !== selectedRef.current)) return;
           if (from && from !== selectedRef.current) {
             if (msg.action === "open_artifact" && msg.taskId && msg.url && !String(msg.url).startsWith("#/settings")) setPreviewFor(msg.taskId, { label: msg.label ?? "", url: msg.url });
             else if (msg.action === "close_artifact" && msg.taskId) setPreviewFor(msg.taskId, null);
@@ -2613,6 +2652,10 @@ export function App() {
     if (creating) leaveListPage(true);
   }, [creating, selected]);
   const myBots = mp ? bots.filter((b) => b.channel || myBot(tasks.find((t) => t.id === b.id) ?? b)) : bots;
+  const goHome = () => {
+    setCreating(false);
+    go({ page: "home" });
+  };
   const showBoard = () => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     setCreating(false);
@@ -3787,7 +3830,6 @@ export function App() {
         id: "new-scheduled",
         label: tr("New scheduled task"),
         group: "Tasks",
-        keys: "⇧ ⌘ E",
         hint: tr("A task that runs again every day, weekday, week or month"),
         run: newScheduled,
       },
@@ -4456,8 +4498,8 @@ export function App() {
         id: "secret-new",
         label: tr("New key"),
         group: "Taskdesk",
-        hint: tr("An API key or token your agents use (Settings › Keys, N there)"),
-        run: () => (setSettings("secrets"), window.setTimeout(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "n" })), 150)),
+        hint: tr("An API key or token your agents use (Settings › Passwords and keys › Keys, N there)"),
+        run: () => newSecret(),
       },
       {
         id: "memory",
@@ -4476,7 +4518,7 @@ export function App() {
       },
       {
         id: "usage",
-        label: tr("Usage: where the limits go…"),
+        label: tr("AI cost: what the AI work costs…"),
         group: "Taskdesk",
         keys: "⇧ Y",
         hint: undefined,
@@ -4491,7 +4533,7 @@ export function App() {
       },
       {
         id: "account",
-        label: tr("AI models…"),
+        label: tr("AI providers…"),
         group: "Taskdesk",
         keys: "⇧ A",
         hint: models.use ? models.label(models.use) : account?.code?.email,
@@ -4648,7 +4690,7 @@ export function App() {
         label: tr("Add a provider…"),
         hint: tr("Claude, Google Antigravity, OpenAI Codex, OpenRouter, Ollama, LM Studio, Kiro, Cursor, Gemini CLI and other coding agents"),
         group: "Taskdesk",
-        // The wizard at once; in Settings › AI models (⇧A) A opens the same.
+        // The wizard at once; in Settings › AI providers (⇧A) A opens the same.
         keys: "⇧ A, A",
         run: () => setAddingProvider(true),
       },
@@ -4831,6 +4873,13 @@ export function App() {
         run: toggleVoice,
       },
       {
+        id: "clipboard",
+        label: clipboardOn ? tr("Agents may use the clipboard: off") : tr("Agents may use the clipboard: on"),
+        group: "Taskdesk",
+        hint: tr("Agents put text into your clipboard on the device you use, for you"),
+        run: toggleClipboard,
+      },
+      {
         id: "bring-front",
         label: bringToFront ? tr("Bring to front when needed: off") : tr("Bring to front when needed: on"),
         group: "Taskdesk",
@@ -4902,6 +4951,12 @@ export function App() {
         run: () => void window.open("https://claude.ai/settings/usage", "_blank", "noreferrer"),
       },
       {
+        id: "star-taskdesk",
+        label: tr("Star Taskdesk on GitHub"),
+        group: "Taskdesk",
+        run: () => void window.open("https://github.com/taskdeskdev/taskdesk", "_blank", "noreferrer"),
+      },
+      {
         id: "report-bug",
         label: task ? tr("Report a bug in this task…") : tr("Report a bug…"),
         group: "Taskdesk",
@@ -4953,7 +5008,7 @@ export function App() {
         keys: undefined,
         when: !!caps.mesh,
         hint: tr("This server's own network: your computers and phones join it with a code (Settings › Environments › Taskdesk network, C or P there)"),
-        run: () => setSettings("network"),
+        run: () => setSettings("places"),
       },
       {
         id: "whatsapp",
@@ -4999,6 +5054,15 @@ export function App() {
         hint: em?.linked ? tr("Your agent's mailbox") : tr("Talk to your agent by email"),
         when: !!em,
         run: () => setSettings("email"),
+      },
+      {
+        id: "to-newest",
+        label: tr("Go to the newest message"),
+        group: "This task",
+        keys: "⌘ ↓",
+        hint: tr("Messages that came in while you read above"),
+        when: !!task,
+        run: () => window.dispatchEvent(new Event(TO_NEWEST)),
       },
       {
         id: "find",
@@ -5057,7 +5121,7 @@ export function App() {
         label: tr("Keyboard shortcuts"),
         group: "Taskdesk",
         keys: "?",
-        run: () => setHelp(true),
+        run: () => setSettings("keybindings"),
       },
       {
         id: "setup",
@@ -5159,7 +5223,7 @@ export function App() {
         label: tr("Bring in sessions"),
         group: "Taskdesk",
         hint: undefined,
-        run: () => setSettings("general"),
+        run: () => setSettings("behavior"),
       },
       {
         id: "tour",
@@ -5261,7 +5325,6 @@ export function App() {
       const c = commands.find((x) => x.id === id);
       if (!c) return;
       setCreating(false);
-      setHelp(false);
       setAccounts(false);
       setLinkPicker(false);
       setRemind(false);
@@ -5383,6 +5446,52 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [updateReady, updateNow, srvUpdater]);
 
+  // Keybindings (web/keymap.ts): the person's own keys, read again when their settings change (also by an agent).
+  useEffect(() => {
+    const load = () => api.settings().then((s) => setCustomKeys(s.keybindings ?? {}), () => {});
+    load();
+    window.addEventListener(SETTINGS_EVENT, load);
+    return () => window.removeEventListener(SETTINGS_EVENT, load);
+  }, []);
+  // Settings › Keybindings lists only the keys that work here (keymap.data.ts `feature`, `when`).
+  const keyShown = useCallback(
+    (a: KeyAction) => {
+      if (a.feature && !has(a.feature, caps)) return false;
+      switch (a.when) {
+        case "server":
+          return server;
+        case "not-server":
+          return !server;
+        case "multiplayer":
+          return mp;
+        case "bots":
+          return botsShown;
+        case "whatsapp":
+          return waOn;
+        case "electron-server":
+          return inElectron && server;
+        case "server-mode":
+          return isServerMode();
+        case "incognito":
+          return has("incognito", caps);
+        default:
+          return true;
+      }
+    },
+    [caps, server, mp, botsShown, waOn],
+  );
+  // Where the keys are: the page, the open Settings section, New task, an open task. The keymap's `where` selectors
+  // read these (keymap.data.ts), so a page's own key changes only there.
+  useEffect(() => {
+    const b = document.body.dataset;
+    b.page = route.page;
+    if (settings) b.settings = settings;
+    else delete b.settings;
+    if (creating) b.creating = "";
+    else delete b.creating;
+    if (task) b.task = "";
+    else delete b.task;
+  }, [route.page, settings, creating, task]);
   // Keyboard.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -5459,16 +5568,9 @@ export function App() {
         setCreating(true);
         return;
       }
-      // ⇧⌘E: a new task that repeats (New task itself handles it while open; a selected task opens its effort picker).
-      if (!e.defaultPrevented && modKey(e) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e" && !creating && !selectedRef.current) {
-        e.preventDefault();
-        newScheduled();
-        return;
-      }
       if (e.key === "Escape") {
         if (browserOpen && !browserDockMode) return; // the full-screen browser handles its own Escape
         if (creating) setCreating(false);
-        else if (help) setHelp(false);
         else if (settings && !keyAway()) {
           // A dialog over Settings (add a provider, a key) closes first; the embedded dialogs handle their own Esc.
           if (!document.querySelector(".scrim")) setSettings(null);
@@ -5503,7 +5605,6 @@ export function App() {
       if (
         e.defaultPrevented ||
         isTyping() ||
-        help ||
         linkPicker ||
         // Beside the chat, Settings (and its sections) take the keys only while the person works in it.
         (settings && !keyAway()) ||
@@ -5599,9 +5700,7 @@ export function App() {
       else if (sk === "J" && !phone) act(() => showSide());
       else if (sk === "A") act(() => setAccounts(true));
       else if (sk === "Y") act(() => setSettings("usage"));
-      else if (sk === "J") act(() => setSettings("memory"));
       else if (sk === "M") act(() => setConnectors(true));
-      else if (sk === "L" && mp) act(() => setLoginsOpen(true));
       else if (sk === "D" && server) act(() => setMacOpen(true));
       else if (sk === "I" && has("iphone", caps)) act(() => setPairOpen(true));
       else if (sk === "Q") act(() => void openReport({ task: task?.id ?? null }));
@@ -5662,7 +5761,7 @@ export function App() {
       // The right panel: + the launcher (every tool and its key), − closes the tab on screen.
       else if (e.key === "+" && task && !creating) act(openLauncher);
       else if (e.key === "-" && panelActiveRef.current) act(closeActiveTab);
-      else if (e.key === "?") act(() => setHelp(true));
+      else if (e.key === "?") act(() => setSettings("keybindings"));
       else if (/^[1-9]$/.test(e.key) && task) act(() => window.dispatchEvent(new CustomEvent(DOCK_KEY, { detail: Number(e.key) }))); // the open card (Dock.tsx)
     };
     window.addEventListener("keydown", onKey);
@@ -5693,7 +5792,6 @@ export function App() {
     onlyMine,
     server,
     creating,
-    help,
     linkPicker,
     accounts,
     connectors,
@@ -5817,24 +5915,26 @@ export function App() {
   // AI, what agents may reach, your devices, and Taskdesk itself (the same for everyone of a server) last.
   // The groups, the order and the labels are the shared spec's (web/settings.cases.json, web/settingstree.ts); here
   // only what the web adds at run time: a state, a key, a section this install does not show (false).
+  const networkShown = server || inElectron || servers.list.length > 1 || !!caps.mesh || has("iphone", caps);
   const settingsSections: SettingsSection[] = webSettingsSections(
     tr,
     {
       accounts: { keys: "⇧A" },
-      memory: { keys: "⇧J" },
-      chats: chatApps.length ? { state: chatsWarn ? "Needs you" : chatsLinked ? tr("{n} linked", { n: chatsLinked }) : undefined, warn: chatsWarn } : false,
+      memory: {},
+      // Listed also while the assistant is off: its switch sits on top of the page (a module goes with its domain).
+      chats: chatApps.length ? { state: chatsWarn ? "Needs you" : chatsLinked ? tr("{n} linked", { n: chatsLinked }) : undefined, warn: chatsWarn } : assistantOn ? {} : { state: tr("Off") },
       connectors: mp ? { id: "logins", keys: "⇧M", state: accessNeeds.connectors ? tr("{n} need you", { n: accessNeeds.connectors }) : undefined, warn: accessNeeds.connectors > 0 } : { keys: "⇧M" },
-      // Website logins and the keys programs use are one page with two tabs where the server has password vaults;
-      // without vaults (a single computer) Keys is its own page. A key that needs you shows on the page's row.
-      passwords: pwEntry ? { keys: "G P", ...pwEntry, ...(accessNeeds.secrets ? { state: tr("{n} need you", { n: accessNeeds.secrets }), warn: true } : {}) } : false,
-      // Passwords off: Keys keeps its own row, so finding your keys never turns the Passwords module back on.
-      secrets: { keys: "G K", ...(keysTab ? { parent: "passwords" as const } : { state: accessNeeds.secrets ? tr("{n} need you", { n: accessNeeds.secrets }) : undefined, warn: accessNeeds.secrets > 0 }) },
+      // Website logins and the keys programs use are one section on every app: Keys is a page inside Passwords and
+      // keys (the spec's `parent`), opened from the row under its switch. A key that needs you shows on the section's row.
+      passwords: { keys: "G P", ...pwEntry, ...(accessNeeds.secrets ? { state: tr("{n} need you", { n: accessNeeds.secrets }), warn: true } : {}) },
+      secrets: { keys: "G K" },
       // The browser agents use: on a server its live view, network exits and sites signed out after each task; on a computer the Taskdesk Chrome profile.
       browser: has("browser", caps) ? { keys: server ? undefined : "⇧B" } : false,
-      mac: server ? { keys: "⇧D", state: macPage?.side === "server" && macPage.pending ? "Wants to connect" : macState, warn: macPage?.side === "server" && !!macPage.pending } : false,
-      places: placesShown || caps.mesh ? { keys: "⇧P" } : false,
-      // The phone app is a tab of Places (where Taskdesk runs and where you reach it from), or its own page without Places.
-      phone: has("iphone", caps) ? { keys: "⇧I", ...(placesShown || caps.mesh ? { parent: "places" as const } : {}) } : false,
+      // The computer itself: on a server the paired computers and what agents may do there; on a computer's own
+      // install its power (keep awake) and computer use.
+      mac: server ? { keys: "⇧D", state: macPage?.side === "server" && macPage.pending ? "Wants to connect" : macState, warn: macPage?.side === "server" && !!macPage.pending } : {},
+      // Where agents run, and how your devices reach Taskdesk: this device's servers, the Taskdesk network, the phone app.
+      places: placesShown ? { keys: "⇧P" } : networkShown ? {} : false,
       usage: { keys: "⇧Y" },
       people: mp && me?.admin ? {} : false,
     },
@@ -5842,18 +5942,21 @@ export function App() {
       chats: chatApps,
       // Per folder is a page inside Connectors with several people; GitHub is a connector row, its detail (the sign-in,
       // the GitHub App, repositories) a page inside Connectors.
-      connectors: [...(mp ? [{ id: "folders" as const, label: tr("Per folder") }] : []), { id: "connector-github" as const, label: "GitHub" }],
+      connectors: mp ? [{ id: "folders" as const, label: tr("Per folder") }] : [],
       mac: server ? [{ id: "import" as const, label: tr("Import from your computer"), keys: "⇧D, I" }] : [],
-      usage: [{ id: "load" as const, label: tr("Load"), keys: "G L" }],
+      // Whether the machine is big enough: a page inside Environments (where agents run), not a cost.
+      ...(placesShown ? {} : { usage: [{ id: "load" as const, label: tr("Load"), keys: "G L" }] }),
+      places: [...(placesShown ? [{ id: "load" as const, label: tr("Load"), keys: "G L" }] : []), ...(has("iphone", caps) ? [{ id: "phone" as const, label: tr("Phone app"), keys: "⇧I" }] : [])],
       // The sites that go out through another exit: a list that grows long, so a page of its own inside Agent browser.
       browser: server && has("browser", caps) ? [{ id: "browser-sites" as const, label: tr("Network exit per site") }] : [],
     },
   );
-  // Several people have one connector page (as on the phone): ⇧M and ⇧L both open it. Sections merged into another
+  // Several people have one connector page (as on the phone): ⇧M opens it. Sections merged into another
   // one open that one.
-  const MOVED: Partial<Record<SettingsId, SettingsId>> = { notifications: "profile", reports: "care", network: "places", ...(mp ? { connectors: "logins" as const } : {}) };
+  // Old ids: Updates and system and Optional features were split by domain (#/settings/general opens the list).
+  const MOVED: Partial<Record<SettingsId, SettingsId>> = { reports: "care", general: "behavior", features: "app", network: "places", ...(mp ? { connectors: "logins" as const } : {}) };
   const settingsWant = settings ? (MOVED[settings] ?? settings) : settings;
-  const settingsId = settingsWant && settingsSections.some((s) => s.id === settingsWant) ? settingsWant : "general";
+  const settingsId = settingsWant && settingsSections.some((s) => s.id === settingsWant) ? settingsWant : "behavior";
   const closeSettings = () => setSettings(null);
   // A provider's sign-in from the Models page: the terminal takes the window, and when it ends the page comes back.
   const modelsSignIn = (label: string, call: () => Promise<{ terminalId: string }>) => {
@@ -5861,19 +5964,27 @@ export function App() {
     setSettings(null);
     void startTerm(label, call, true);
   };
-  // Pages inside a section open from a row under its title (never tabs over the title): Load in Usage and costs, Keys
+  // Pages inside a section open from a row under its title (never tabs over the title): Load in Environments, Keys
   // in Passwords and keys, the phone app in Environments. Each page has a back link to its section (`parent`).
   const loadRow = <SubpageRow label={tr("Load")} status={server ? tr("Is this server big enough for its agents?") : tr("Is this computer big enough for its agents?")} keys="G L" onOpen={() => setSettings("load")} />;
   const phoneRow = has("iphone", caps) && (placesShown || caps.mesh) && <SubpageRow label={tr("Phone app")} status={tr("Pair your phone: tasks, cards and approvals on the go")} keys="⇧I" onOpen={() => setSettings("phone")} />;
-  const keysRow = keysTab && <SubpageRow label={tr("Keys##api keys")} status={accessNeeds.secrets ? tr("{n} need you", { n: accessNeeds.secrets }) : tr("Keys for programs and connectors")} warn={accessNeeds.secrets > 0} keys="G K" onOpen={() => setSettings("secrets")} />;
-  const settingsPane = (() => {
-    switch (settingsId) {
-      case "general":
-        return (
-          <>
-            <SetTitle title={tr("Updates and system")} />
-            {/* Updates: one row for every kind of install (the server, this computer, the desktop app); the
-                channel, automatic updates and each device's version sit in its fold. */}
+  const keysRow = <SubpageRow label={tr("Keys##api keys")} status={accessNeeds.secrets ? tr("{n} need you", { n: accessNeeds.secrets }) : tr("Keys for programs and connectors")} warn={accessNeeds.secrets > 0} keys="G K" onOpen={() => setSettings("secrets")} />;
+  // A module's switch (web/features.ts) sits on top of its own domain: Inbox in Sessions, Developer tools in App,
+  // Personal assistant in Chat apps, Passwords in Passwords and keys, Computer use in Your computer.
+  const featureSwitch = (id: Feature) => {
+    const f = FEATURES.find((x) => x.id === id)!;
+    if (f.id === "passwords" && !server) return null;
+    return (
+      <SetSwitch
+        label={tr(f.label)}
+        tip={`${tr(f.about)}. ${typeof featureSet[f.id] === "boolean" ? tr("Set by you") : featureUse[f.id] ? (f.id === "developer" ? tr("On by itself: a task ran in a git folder") : f.id === "computerUse" ? tr("On until you turn it off") : tr("On by itself: in use")) : f.id === "developer" ? tr("Off until a task runs in a git folder") : tr("Off until you use it")}`}
+        on={featOn(f.id)}
+        onChange={(on) => setFeature(f.id, on)}
+      />
+    );
+  };
+  // Maintenance: one Updates row for every kind of install, its settings in a fold.
+  const updatesGroup = (
             <SetGroup>
               {(() => {
                 const v = server ? srvUpdate?.version : localVersion;
@@ -5898,37 +6009,52 @@ export function App() {
                 );
               })()}
             </SetGroup>
-            {!server && (
-            <SetGroup>
-              {!server && <SetSwitch label={tr("Keep the computer awake while tasks work")} keys="⇧W" tip={tr("No sleep, lid closed too, while a task works")} status={caps.awakeReady ? undefined : tr("This computer does not allow it yet: SETUP.md, “Keep awake”, has the one-time step")} on={keepAwake} onChange={toggleAwake} />}
-              {!server && keepAwake && (
-                <>
-                  <SetSwitch
-                    label={tr("Also while the server runs tasks here")}
-                    on={awakeFor.awakeServer}
-                    onChange={(on) => {
-                      record(tr(on ? "{name} on" : "{name} off", { name: tr("Keep awake for the server") }), () => (setAwakeFor((a) => ({ ...a, awakeServer: !on })), api.saveSettings({ awakeServer: !on })));
-                      setAwakeFor((a) => ({ ...a, awakeServer: on }));
-                      api.saveSettings({ awakeServer: on }).catch((e) => flash((e as Error).message));
-                    }}
-                  />
-                  <SetSwitch
-                    label={tr("Also while an agent uses this computer")}
-                    on={awakeFor.awakeComputerUse}
-                    onChange={(on) => {
-                      record(tr(on ? "{name} on" : "{name} off", { name: tr("Keep awake for computer use") }), () => (setAwakeFor((a) => ({ ...a, awakeComputerUse: !on })), api.saveSettings({ awakeComputerUse: !on })));
-                      setAwakeFor((a) => ({ ...a, awakeComputerUse: on }));
-                      api.saveSettings({ awakeComputerUse: on }).catch((e) => flash((e as Error).message));
-                    }}
-                  />
-                </>
-              )}
-            </SetGroup>
+  );
+  const updateSettings = (
+            <SetAdvanced groups title={tr("Update settings")}>
+            {server && srvUpdate && <ServerUpdates s={srvUpdate} onAsk={askSrvUpdate} onNow={updateServerNow} busy={updBusy} desktop={desktopChannel} onMatch={matchDesktop} />}
+            {!server && localVersion?.channel && (
+              <SetGroup title={tr("This computer")}>
+                <ChannelPicker
+                  value={localVersion.channel}
+                  onPick={(c) =>
+                    api
+                      .setUpdateChannel(c)
+                      .then((v) => {
+                        setLocalVersion(v);
+                        void reportDesktopRef.current?.();
+                        flash(tr("Channel: {channel}. This computer follows it from its next update, within 5 minutes (never back to an older version)", { channel: tr(channelName(c)) }));
+                      })
+                      .catch((e) => flash((e as Error).message))
+                  }
+                />
+              </SetGroup>
             )}
+            {!!devices?.length && (
+              // Which Taskdesk version runs where, and on which channel: one track for server, desktop app and phone
+              // (docs/RELEASING.md, "One track"). Phones show the channels their build can be on.
+              <SetGroup title={tr("Versions")} tip={tr("The Taskdesk version and update channel of each of your devices that talked to this server in the last 30 days")}>
+                {deviceRows(devices).map((r) => (
+                  <SetRow key={r.key} label={r.title} status={r.what}>
+                    <code>{r.version}</code>
+                    {r.channel && (
+                      <Badge tone={r.mismatch ? "warn" : r.tone} tip={r.mismatch ? tr("Not on the server's channel: keep server, desktop app and phone on one channel (Settings › Maintenance)") : undefined}>
+                        {r.channel}
+                      </Badge>
+                    )}
+                  </SetRow>
+                ))}
+              </SetGroup>
+            )}
+            </SetAdvanced>
+  );
+  // Environments › Connection: the server this app shows and this device's saved servers.
+  const serverGroup = (
+            <>
             {(server || inElectron || servers.list.length > 1) && (
               // One place for the server this app shows, like the phone apps' Server page (web/serverinfo.ts), and the
               // saved servers of this device (ServerSwitch.tsx): switch (⌥⌘1 – ⌥⌘9, G S), remove, add.
-              <SetGroup title={tr("Server")}>
+              <SetGroup title={tr("Connection")}>
                 <SetRow label={tr("Address")} tip={servers.desktop ? tr("The server this app shows. Add server… opens the start page with the address field; Cancel there keeps this one.") : undefined}>
                   <span style={{ fontFamily: "var(--font-mono)" }}>{window.location.host}</span>
                 </SetRow>
@@ -5958,59 +6084,132 @@ export function App() {
                 ))}
               </SetGroup>
             )}
-            <SetAdvanced groups title={tr("Update settings")}>
-            {server && srvUpdate && <ServerUpdates s={srvUpdate} onAsk={askSrvUpdate} onNow={updateServerNow} busy={updBusy} desktop={desktopChannel} onMatch={matchDesktop} />}
-            {!server && localVersion?.channel && (
-              <SetGroup title={tr("This computer")}>
-                <ChannelPicker
-                  value={localVersion.channel}
-                  onPick={(c) =>
-                    api
-                      .setUpdateChannel(c)
-                      .then((v) => {
-                        setLocalVersion(v);
-                        void reportDesktopRef.current?.();
-                        flash(tr("Channel: {channel}. This computer follows it from its next update, within 5 minutes (never back to an older version)", { channel: tr(channelName(c)) }));
-                      })
-                      .catch((e) => flash((e as Error).message))
-                  }
-                />
-              </SetGroup>
-            )}
-            {!!devices?.length && (
-              // Which Taskdesk version runs where, and on which channel: one track for server, desktop app and phone
-              // (docs/RELEASING.md, "One track"). Phones show the channels their build can be on.
-              <SetGroup title={tr("Versions")} tip={tr("The Taskdesk version and update channel of each of your devices that talked to this server in the last 30 days")}>
-                {deviceRows(devices).map((r) => (
-                  <SetRow key={r.key} label={r.title} status={r.what}>
-                    <code>{r.version}</code>
-                    {r.channel && (
-                      <Badge tone={r.mismatch ? "warn" : r.tone} tip={r.mismatch ? tr("Not on the server's channel: keep server, desktop app and phone on one channel (Settings › Updates and system)") : undefined}>
-                        {r.channel}
-                      </Badge>
-                    )}
-                  </SetRow>
-                ))}
-              </SetGroup>
-            )}
-            </SetAdvanced>
-            {inElectron && server && (
+            </>
+  );
+  // Your computer › This computer: its power, and the private side of the desktop app.
+  const thisComputer = (!server || (inElectron && server)) && (
+            <SetGroup title={tr("This computer")}>
+              {!server && <SetSwitch label={tr("Keep the computer awake while tasks work")} keys="⇧W" tip={tr("No sleep, lid closed too, while a task works")} status={caps.awakeReady ? undefined : tr("This computer does not allow it yet: SETUP.md, “Keep awake”, has the one-time step")} on={keepAwake} onChange={toggleAwake} />}
+              {!server && keepAwake && (
+                <>
+                  <SetSwitch
+                    label={tr("Also while the server runs tasks here")}
+                    on={awakeFor.awakeServer}
+                    onChange={(on) => {
+                      record(tr(on ? "{name} on" : "{name} off", { name: tr("Keep awake for the server") }), () => (setAwakeFor((a) => ({ ...a, awakeServer: !on })), api.saveSettings({ awakeServer: !on })));
+                      setAwakeFor((a) => ({ ...a, awakeServer: on }));
+                      api.saveSettings({ awakeServer: on }).catch((e) => flash((e as Error).message));
+                    }}
+                  />
+                  <SetSwitch
+                    label={tr("Also while an agent uses this computer")}
+                    on={awakeFor.awakeComputerUse}
+                    onChange={(on) => {
+                      record(tr(on ? "{name} on" : "{name} off", { name: tr("Keep awake for computer use") }), () => (setAwakeFor((a) => ({ ...a, awakeComputerUse: !on })), api.saveSettings({ awakeComputerUse: !on })));
+                      setAwakeFor((a) => ({ ...a, awakeComputerUse: on }));
+                      api.saveSettings({ awakeComputerUse: on }).catch((e) => flash((e as Error).message));
+                    }}
+                  />
+                </>
+              )}
+              {inElectron && server && (
               // The Mac's own service next to the server: sessions that stay on this computer (private-sessions).
-              <SetGroup title={tr("Private sessions")}>
+              <>
                 <SetRow label={tr("Private sessions, only on this computer")}>
                   <Button size="sm" onClick={openPrivate} tip={tr("Open · ⌥⌘P")} kbd="⌥⌘P">
                     {tr("Open")}</Button>
                 </SetRow>
-              </SetGroup>
+              </>
             )}
+            </SetGroup>
+  );
+  const settingsPane = (() => {
+    switch (settingsId) {
+      case "profile":
+        // Who you are: name, picture and sign-in. How Taskdesk gets your attention is Notifications.
+        return (
+          <>
+            <SetTitle title={tr("Profile settings")} />
+            <SetGroup>
+              {(mp || amAdmin()) && <NameField onSaved={flash} />}
+              {mp && <ProfilePictureField onSaved={flash} />}
+              {mp && me && (
+                <SetRow label={tr("Signed in as")}>
+                  <Avatar person={me.person} size={16} /> {me.name}
+                  {me.admin ? ` · ${tr("admin")}` : ""}
+                </SetRow>
+              )}
+            </SetGroup>
+          </>
+        );
+      case "notifications":
+        // How Taskdesk gets your attention on this device: the browser's notifications, the window, a sound.
+        return (
+          <>
+            <SetTitle title={tr("Notifications")} />
+            <SetGroup>
+              {!inElectron && <BrowserNotify onChange={setNotifyOn} />}
+              {!inElectron && notifyOn && <WebPushRow />}
+              {inElectron && <SetSwitch label={tr("Bring Taskdesk to the front when a task needs you")} on={bringToFront} onChange={toggleBringToFront} />}
+              <SetSwitch label={tr("Sound when a task needs you")} on={soundOn} onChange={toggleSound} />
+              {soundOn && <SoundPick flash={flash} />}
+            </SetGroup>
+          </>
+        );
+      case "behavior":
+        // Sessions: what the list shows, what counts as Needs you, how new tasks start, the Inbox, bringing sessions in.
+        return (
+          <>
+            <SetTitle title={tr("Sessions")} />
+            <SetGroup title={tr("Task list")}>
+              <SetSwitch label={tr("Working tasks in their own tab")} tip={tr("On: the list has the tabs Needs you and Working. Off (default): one Active tab with Working below Needs you. Your own setting, on all your devices")} on={workingTab} onChange={toggleWorkingTab} />
+              <SetSwitch label={tr("Show Bots")} tip={tr("Bots: tasks with a job that wake up on their own; off hides them for you, your Bots keep waking up")} on={showBots} onChange={toggleShowBots} />
+              {mp && <SetSwitch label={tr("Only my tasks")} keys="⇧O" tip={tr("Hides the Mine / Everyone switch; your own setting")} on={onlyMine} onChange={toggleOnlyMine} />}
+            </SetGroup>
+            <SetGroup title={tr("Needs you")}>
+              <SetSwitch label={tr("Sort by urgency")} tip={tr("Quietly puts the most important tasks in Needs you at the top")} on={smartOrder} onChange={(on: boolean) => { record(tr(on ? "{name} on" : "{name} off", { name: tr("Sort by urgency") }), () => (setSmartOrder(!on), api.saveSettings({ smartOrder: !on }))); setSmartOrder(on); void api.saveSettings({ smartOrder: on }); }} />
+              <SetSwitch label={tr("Open the next task after a decision")} tip={tr("After Archive, a merge or a reminder the task in Needs you that waits longest opens at once; a task that goes on stays open; this device")} on={autoNext} onChange={toggleAutoNext} />
+              <SetSwitch label={tr("Scheduled runs decide what needs you")} tip={tr("On (default): a workflow run or a Bot's wake-up with only a low-impact report (an FYI, routine work) goes back to Scheduled or Bots; the report stays in its chat")} on={quietFyi} onChange={toggleQuietFyi} />
+            </SetGroup>
+            <SetGroup title={tr("New tasks")}>
+              <DefaultFolderRow value={defaultFolder} onSaved={setDefaultFolder} flash={flash} />
+              <SetSwitch label={tr("Follow-ups in the same task")} tip={tr("Agents start no new task for a follow-up and propose no splits")} on={sameTask} onChange={toggleSameTask} />
+              <SetSwitch label={tr("Task names in the app's language")} tip={tr("New tasks get their name and summary in the app's language; off: in the language the task is written in")} on={namesInAppLang} onChange={toggleNamesInAppLang} />
+            </SetGroup>
+            <SetGroup title={tr("Inbox")}>
+              {featureSwitch("inbox")}
+              {inboxOn && <UndoSendRow />}
+            </SetGroup>
             <SetGroup title={tr("Bring in sessions")} note={tr("Your Claude Code, Codex and Antigravity sessions from outside Taskdesk, on {here} and your paired computer. Each one becomes a task with its conversation.", { here: tr(here()) })}>
               <ImportSessions />
             </SetGroup>
-            <SetGroup title={tr("Help")}>
-              <SetRow label={tr("Keyboard shortcuts")}>
-                <Button size="sm" onClick={() => setHelp(true)} tip={tr("Show · ?")} kbd="?">
-                  {tr("Show")}</Button>
+          </>
+        );
+      case "app":
+        // The app itself: its language, which parts show, where your link clicks open, help.
+        return (
+          <>
+            <SetTitle title={tr("App")} />
+            <SetGroup>
+              <SetRow label={tr("Language")}>
+                <Segmented as="span" label={tr("Language")} value={lang} options={[{ value: "en", label: "English" }, { value: "de", label: "Deutsch" }]} onChange={(v) => changeLanguage(v as Lang)} /> {/* i18n-ignore: each language names itself */}
               </SetRow>
+              {featureSwitch("developer")}
+              <SetSwitch label={tr("Agents may use the clipboard")} tip={tr("An agent puts text you will paste (a command, a draft, an address) into the clipboard of the device you use: at once in the desktop app and the phone app, with a Copy button (⌥⇧C) in a browser; never passwords or codes; all your devices")} on={clipboardOn} onChange={toggleClipboard} />
+            </SetGroup>
+            <SetGroup title={tr("Sidebar")} note={tr("These switches control which rows can appear in the sidebar on this device.")}>
+              {SIDE_ROWS.map((row) => (
+                <SetSwitch key={row} label={SIDE_ROW_NAME[row]} on={sideShown(row)} onChange={(on) => hideSideRow(row, !on)} />
+              ))}
+            </SetGroup>
+            {server && (
+            <SetGroup title={tr("Links")}>
+                <SetRow label={tr("Open links in")} tip={tr("Where a link on a card or in a message opens; ⌥-click asks again")}>
+                  <LinkWhere />
+                </SetRow>
+            </SetGroup>
+            )}
+            <SetGroup title={tr("Help")}>
               <SetRow label={tr("Welcome tour")}>
                 <Button size="sm" onClick={() => setTour(true)}>
                   {tr("Start##verb")}
@@ -6024,90 +6223,19 @@ export function App() {
             </SetGroup>
           </>
         );
-      case "features":
+      case "keybindings":
+        // Every shortcut and the person's own keys (Keybindings.tsx, keymap.ts); `?` opens it.
         return (
-          <>
-            <SetTitle title={tr("Optional features")} />
-            <SetGroup>
-              {FEATURES.filter((f) => f.id !== "passwords" || server).map((f) => (
-                <SetSwitch
-                  key={f.id}
-                  label={tr(f.label)}
-                  tip={`${tr(f.about)}. ${typeof featureSet[f.id] === "boolean" ? tr("Set by you") : featureUse[f.id] ? (f.id === "developer" ? tr("On by itself: a task ran in a git folder") : f.id === "computerUse" ? tr("On until you turn it off") : tr("On by itself: in use")) : f.id === "developer" ? tr("Off until a task runs in a git folder") : tr("Off until you use it")}`}
-                  on={featOn(f.id)}
-                  onChange={(on) => setFeature(f.id, on)}
-                />
-              ))}
-            </SetGroup>
-          </>
-        );
-      case "profile":
-        // Your own settings, the same on all your devices unless a row says "this device": who you are, and how
-        // Taskdesk gets your attention.
-        return (
-          <>
-            <SetTitle title={tr("Profile")} />
-            <SetGroup>
-              {(mp || amAdmin()) && <NameField onSaved={flash} />}
-              {mp && <ProfilePictureField onSaved={flash} />}
-              {mp && me && (
-                <SetRow label={tr("Signed in as")}>
-                  <Avatar person={me.person} size={16} /> {me.name}
-                  {me.admin ? ` · ${tr("admin")}` : ""}
-                </SetRow>
-              )}
-              <SetRow label={tr("Language")}>
-                <Segmented as="span" label={tr("Language")} value={lang} options={[{ value: "en", label: "English" }, { value: "de", label: "Deutsch" }]} onChange={(v) => changeLanguage(v as Lang)} /> {/* i18n-ignore: each language names itself */}
-              </SetRow>
-              <SetSwitch label={tr("Task names in the app's language")} tip={tr("New tasks get their name and summary in the app's language; off: in the language the task is written in")} on={namesInAppLang} onChange={toggleNamesInAppLang} />
-            </SetGroup>
-            <SetGroup title={tr("Notifications")}>
-              {!inElectron && <BrowserNotify onChange={setNotifyOn} />}
-              {!inElectron && notifyOn && <WebPushRow />}
-              {inElectron && <SetSwitch label={tr("Bring Taskdesk to the front when a task needs you")} on={bringToFront} onChange={toggleBringToFront} />}
-              <SetSwitch label={tr("Sound when a task needs you")} on={soundOn} onChange={toggleSound} />
-              {soundOn && <SoundPick flash={flash} />}
-            </SetGroup>
-          </>
-        );
-      case "behavior":
-        // Long list in three blocks: the task list, what agents do, and how you type and open things.
-        return (
-          <>
-            <SetTitle title={tr("Tasks and replies")} />
-            <SetGroup title={tr("Task list")}>
-              <SetSwitch label={tr("Sort by urgency")} tip={tr("Quietly puts the most important tasks in Needs you at the top")} on={smartOrder} onChange={(on: boolean) => { record(tr(on ? "{name} on" : "{name} off", { name: tr("Sort by urgency") }), () => (setSmartOrder(!on), api.saveSettings({ smartOrder: !on }))); setSmartOrder(on); void api.saveSettings({ smartOrder: on }); }} />
-              <SetSwitch label={tr("Open the next task after a decision")} tip={tr("After Archive, a merge or a reminder the task in Needs you that waits longest opens at once; a task that goes on stays open; this device")} on={autoNext} onChange={toggleAutoNext} />
-              <SetSwitch label={tr("Working tasks in their own tab")} tip={tr("On: the list has the tabs Needs you and Working. Off (default): one Active tab with Working below Needs you. Your own setting, on all your devices")} on={workingTab} onChange={toggleWorkingTab} />
-              <SetSwitch label={tr("Show Bots")} tip={tr("Bots: tasks with a job that wake up on their own; off hides them for you, your Bots keep waking up")} on={showBots} onChange={toggleShowBots} />
-              {mp && <SetSwitch label={tr("Only my tasks")} keys="⇧O" tip={tr("Hides the Mine / Everyone switch; your own setting")} on={onlyMine} onChange={toggleOnlyMine} />}
-            </SetGroup>
-            <SetGroup title={tr("Agents")}>
-              <DefaultFolderRow value={defaultFolder} onSaved={setDefaultFolder} flash={flash} />
-              <SetSwitch label={tr("Follow-ups in the same task")} tip={tr("Agents start no new task for a follow-up and propose no splits")} on={sameTask} onChange={toggleSameTask} />
-            </SetGroup>
-            <SetGroup title={tr("Input")}>
-              <SetSwitch label={tr("Voice input")} tip={tr("The mic and ⌃⌥R (voice messages), hold fn in the desktop app (dictation), the phone's mic; off when you dictate with another tool; all your devices")} on={voiceOn} onChange={toggleVoice} />
-              {inboxOn && <UndoSendRow />}
-              {server && (
-                <SetRow label={tr("Open links in")} tip={tr("Where a link on a card or in a message opens; ⌥-click asks again")}>
-                  <LinkWhere />
-                </SetRow>
-              )}
-            </SetGroup>
-            <SetAdvanced>
-              <SetSwitch label={tr("Scheduled runs decide what needs you")} tip={tr("On (default): a workflow run or a Bot's wake-up with only a low-impact report (an FYI, routine work) goes back to Scheduled or Bots; the report stays in its chat")} on={quietFyi} onChange={toggleQuietFyi} />
-              <SetSwitch label={tr("Shortcut hints")} tip={tr("After a click on a main action (Archive, Later, the mic, …) its key shows for a moment; rarely, and no more once you use the key; this device")} on={keyHints} onChange={toggleKeyHints} />
-              {devOn && <SetRow label={tr("Compact long chats at")} tip={tr("When a task's conversation gets compacted: 400k is cheaper and faster per request, 1M keeps more context and uses more of the limits; for all your tasks, ⇧K changes one task")}>
-                <Segmented as="span" label={tr("Compact long chats at")} value={fullContext ? "1M" : "400k"} options={[{ value: "400k", label: "400k" }, { value: "1M", label: "1M" }]} onChange={(v) => pickFullContext(v === "1M")} />
-              </SetRow>}
-            </SetAdvanced>
-          </>
+          <KeybindingsPage
+            flash={flash}
+            shown={keyShown}
+            hints={<SetSwitch label={tr("Shortcut hints")} tip={tr("After a click on a main action (Archive, Later, the mic, …) its key shows for a moment; rarely, and no more once you use the key; this device")} on={keyHints} onChange={toggleKeyHints} />}
+          />
         );
       case "people":
         return <PeoplePage flash={flash} />;
       case "voice":
-        return <VoicePage flash={(t) => flash(t)} server={server} />;
+        return <VoicePage flash={(t) => flash(t)} server={server} top={<SetSwitch label={tr("Voice input")} tip={tr("The mic and ⌃⌥R (voice messages), hold fn in the desktop app (dictation), the phone's mic; off when you dictate with another tool; all your devices")} on={voiceOn} onChange={toggleVoice} />} />;
       case "care": {
         // Settings › Maintenance (docs/care.md): one place for how Taskdesk keeps itself healthy.
         if (allFailures && care)
@@ -6168,6 +6296,8 @@ export function App() {
         return (
           <>
             <SetTitle title={tr("Maintenance")} />
+            {updatesGroup}
+            {updateSettings}
             {care === null && (
               <SetGroup title={tr("Automatic repairs")}>
                 <SkeletonRows rows={3} label={tr("Loading…")} className="set-skel" />
@@ -6225,18 +6355,6 @@ export function App() {
                   </SetRow>
                 </>
               )}
-                  <SetRow label="GitHub" tip={tr("The preferred way: issues and pull requests in {repo}, opened by your agents with your GitHub login", { repo: bugGithub?.repo ?? "taskdeskdev/taskdesk" })}>
-                    {bugGithub?.login ? (
-                      <span className="muted">{tr("Signed in as {login}", { login: bugGithub.login })}</span>
-                    ) : (
-                      <>
-                        <StarTick on={starOnSignIn} onChange={setStarOnSignIn} />
-                        <Button size="sm" icon={<I.github />} onClick={() => void startTerm(tr("GitHub: sign in"), () => api.githubLogin(starOnSignIn), true)}>
-                          {tr("Sign in to GitHub")}
-                        </Button>
-                      </>
-                    )}
-                  </SetRow>
                   <SetSwitch label={tr("Offer a report when Taskdesk hits an error")} tip={tr("A card in the task asks you; nothing is sent without your click; all your devices")} on={bugOffers !== false} onChange={() => void toggleBugOffers()} />
             </SetAdvanced>
           </>
@@ -6252,7 +6370,7 @@ export function App() {
         return (
           <>
           <UsagePage
-            top={loadRow}
+            onLimits={() => setSettings("accounts")}
             onOpenTask={(id) => {
               const t = tasksRef.current.find((x) => x.id === id);
               if (!t) return;
@@ -6264,17 +6382,29 @@ export function App() {
           </>
         );
       case "accounts":
-        return mp ? (
-          <ModelsPage
-            onClose={closeSettings}
-            onSaved={(m) => {
-              flash(m);
-              loadAccount();
-            }}
-            onSignIn={modelsSignIn}
-          />
-        ) : (
-          accountSwitch
+        return (
+          <>
+            {mp ? (
+              <ModelsPage
+                onClose={closeSettings}
+                onSaved={(m) => {
+                  flash(m);
+                  loadAccount();
+                }}
+                onSignIn={modelsSignIn}
+              />
+            ) : (
+              accountSwitch
+            )}
+            {/* The model's context size: how long a chat gets before it is compacted. */}
+            {devOn && (
+              <SetAdvanced>
+                <SetRow label={tr("Compact long chats at")} tip={tr("When a task's conversation gets compacted: 400k is cheaper and faster per request, 1M keeps more context and uses more of the limits; for all your tasks, ⇧K changes one task")}>
+                  <Segmented as="span" label={tr("Compact long chats at")} value={fullContext ? "1M" : "400k"} options={[{ value: "400k", label: "400k" }, { value: "1M", label: "1M" }]} onChange={(v) => pickFullContext(v === "1M")} />
+                </SetRow>
+              </SetAdvanced>
+            )}
+          </>
         );
       case "providers":
         // Shared server: the providers are on the Models page now (⇧A); old links land there.
@@ -6291,11 +6421,15 @@ export function App() {
           cloneElement(accountSwitch, { providersOnly: true })
         );
       case "places":
+        // Where agents run (the list of machines, where new tasks go, whether the machine is big enough), then how your
+        // devices reach Taskdesk: the Taskdesk network (another phone or computer joins it), this device's servers,
+        // and SSH and shared links under Advanced; without the network the phone app pairs on its own page.
         return (
           <>
-            {placesShown && <EnvironmentsPage flash={flash} />}
-            {caps.mesh && <NetworkPage flash={flash} />}
-            {phoneRow}
+            {placesShown ? <PlacesDialog onClose={closeSettings} onDone={flash} title={tr("Environments")} /> : <SetTitle title={tr("Environments")} />}
+            {placesShown && server && <ComputerPlacement />}
+            {placesShown && <SetGroup>{loadRow}</SetGroup>}
+            {networkShown && (caps.mesh ? <NetworkPage flash={flash} servers={serverGroup} /> : <>{phoneRow && <SetGroup title={tr("Taskdesk network")}>{phoneRow}</SetGroup>}{serverGroup}</>)}
           </>
         );
       case "logins":
@@ -6328,7 +6462,7 @@ export function App() {
       case "passwords":
         return (
           <>
-            <PasswordsPage flash={flash} top={keysRow} />
+            <PasswordsPage flash={flash} top={<>{featureSwitch("passwords")}{keysRow}</>} />
           </>
         );
       case "secrets":
@@ -6338,7 +6472,16 @@ export function App() {
           </>
         );
       case "mac":
-        return <MacDialog onClose={closeSettings} onImport={() => setSettings("import")} />;
+        // On a server: the paired computers and what agents may do there. On a computer's own install: this computer.
+        return server ? (
+          <MacDialog onClose={closeSettings} onImport={() => setSettings("import")} top={featureSwitch("computerUse")} thisComputer={thisComputer} />
+        ) : (
+          <>
+            <SetTitle title={tr("Your computer")} />
+            <SetGroup>{featureSwitch("computerUse")}</SetGroup>
+            {thisComputer}
+          </>
+        );
       case "import":
         return (
           <>
@@ -6364,8 +6507,9 @@ export function App() {
           <>
             <SetTitle title={tr("Chat apps")} sub={tr("Its own accounts on your messengers. It answers where you wrote last.")} />
             <SetGroup>
+              {featureSwitch("assistant")}
               {chatApps.map((c) => (
-                <SetRow key={c.id} label={c.label}>
+                <SetRow key={c.id} label={<span className="row-person"><ChatLogo id={c.id} /> {c.label}</span>}>
                   {c.state && c.state !== "Not linked" && <Badge tone={c.warn ? "warn" : c.state === "Linked" ? "ok" : "now"}>{tr(c.state)}</Badge>}
                   <Button size="sm" onClick={() => setSettings(c.id)} tip={c.keys ? tr("Open · {keys}", { keys: c.keys }) : undefined}>
                     {tr(c.state === "Linked" || c.warn ? "Open" : "Set up")} ›
@@ -6388,7 +6532,14 @@ export function App() {
       case "webhooks":
         return <WebhooksPane onFlash={flash} />;
       case "browser":
-        return server ? <AgentBrowserPage flash={flash} onOpenLive={() => (closeSettings(), setBrowserOpen({}))} onSites={() => setSettings("browser-sites")} /> : <MacBrowserDialog onClose={closeSettings} onDone={flash} />;
+        return server ? (
+          <>
+            <AgentBrowserPage flash={flash} onOpenLive={() => (closeSettings(), setBrowserOpen({}))} onSites={() => setSettings("browser-sites")} />
+            <YourChrome />
+          </>
+        ) : (
+          <MacBrowserDialog onClose={closeSettings} onDone={flash} />
+        );
       case "browser-sites":
         return <BrowserSitesPage flash={flash} />;
     }
@@ -6496,38 +6647,33 @@ export function App() {
         const activeSched = !task.bot && !task.channel ? (task.workflow?.jobs ?? []).filter((j) => !j.paused) : [];
         const firstJob = activeSched[0];
         const firstJobName = firstJob ? firstJob.title || schedTitle(firstJob.prompt) : "";
+        const stopBtn = firstJob ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="sched-strip-stop"
+            disabled={!isMine(task)}
+            tip={tr("Stop all scheduled runs on this task")}
+            onClick={() =>
+              !denied(task, "schedule") &&
+              void mutate(task.id, patches.unschedule(), () => api.action(task.id, "unschedule")).then(
+                () => flash(tr("Workflow ended.")),
+                (e) => flash((e as Error).message),
+              )
+            }
+          >
+            {tr("Stop schedule")}
+          </Button>
+        ) : null;
         const schedStrip = firstJob ? (
           <div className="sched-strip" role="status">
-            <div className="sched-strip-main">
-              <I.repeat />
+            <div className="sched-pill">
+              <span className="sched-dot" aria-hidden />
               <span className="sched-strip-text">
-                {activeSched.length === 1
-                  ? tr("Running on a schedule: {job} ({when}) · keeps running even if archived", { job: firstJobName, when: cronText(firstJob.cron) })
-                  : tr("{n} active scheduled jobs ({job} +{more}) · keep running even if archived", { n: activeSched.length, job: firstJobName, more: activeSched.length - 1 })}
+                {activeSched.length === 1 ? cronText(firstJob.cron, true) : tr("{n} scheduled jobs", { n: activeSched.length })}
+                <span className="sched-pill-note"> · {tr("keeps running even if archived")}</span>
               </span>
-            </div>
-            <div className="sched-strip-acts">
-              {!detailsShown && (
-                <Button size="sm" variant="outline" onClick={() => uiPanelRef.current(true)}>
-                  {tr("Details")}
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                className="sched-strip-stop"
-                disabled={!isMine(task)}
-                tip={tr("Stop all scheduled runs on this task")}
-                onClick={() =>
-                  !denied(task, "schedule") &&
-                  void mutate(task.id, patches.unschedule(), () => api.action(task.id, "unschedule")).then(
-                    () => flash(tr("Workflow ended.")),
-                    (e) => flash((e as Error).message),
-                  )
-                }
-              >
-                {tr("Stop schedule")}
-              </Button>
+              {stopBtn}
             </div>
           </div>
         ) : null;
@@ -6760,13 +6906,19 @@ export function App() {
     >
       <aside className="side">
         <div className="side-top">
-          {!phone && servers.list.length > 1 ? (
-            <ServerSwitcher servers={servers} onManage={() => setSettings("general")} />
-          ) : !phone && (
-            <span className="side-brand" aria-label="Taskdesk">
+          {/* The saved servers are in Settings › Environments › Connection only (and ⌥⌘1 – ⌥⌘9, G S): the sidebar's top is the app's name. */}
+          {!phone && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="side-brand"
+              tip={tr("Back to the main chat")}
+              onClick={goHome}
+              onKeyDown={(e) => { if (e.key === "Enter") e.stopPropagation(); }}
+            >
               <svg className="side-logo" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="14" fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeDasharray="60.9 27.0" transform="rotate(-112 24 24)" /><circle cx="11.1" cy="18.5" r="4.5" fill="var(--live)" /></svg>
               <span>Taskdesk</span>
-            </span>
+            </Button>
           )}
           {privateSide && (
             <span
@@ -7250,14 +7402,15 @@ export function App() {
           if (!conn && !keys) return null;
           const text = !keys ? (conn === 1 ? tr("A connector needs you") : tr("{n} connectors need you", { n: conn })) : !conn ? (keys === 1 ? tr("A key needs you") : tr("{n} keys need you", { n: keys })) : conn === 1 && keys === 1 ? tr("A key and a connector need you") : tr("{n} keys and connectors need you", { n: conn + keys });
           return (
-            <button type="button" className="logins-warn" onClick={() => (conn ? setLoginsOpen(true) : setSettings("secrets"))} data-tip={conn ? tr("Connectors · ⇧L") : tr("Keys · G K")} aria-keyshortcuts={conn ? ariaKeys("⇧L") : undefined}>
+            <button type="button" className="logins-warn" onClick={() => (conn ? setLoginsOpen(true) : setSettings("secrets"))} data-tip={conn ? tr("Connectors · ⇧M") : tr("Keys · G K")} aria-keyshortcuts={conn ? ariaKeys("⇧M") : undefined}>
               <span className="team-state" />
               {text}
-              <Kbd hint>{conn ? "⇧L" : "G K"}</Kbd>
+              <Kbd hint>{conn ? "⇧M" : "G K"}</Kbd>
             </button>
           );
         })()}
-        {/* Only the account row stays. In developer mode the machine list (one short line per machine) shows while the
+        {!phone && <SideHiddenRows rows={sideHidden} onShow={(row) => hideSideRow(row, false)} />}
+        {/* In developer mode the machine list (one short line per machine) shows while the
             pointer is on it or it has focus; a red notice shows for everyone when something is near its limit (`sysProblem`). */}
         <div className="side-bottom">
         {connected && sys && devOn && !sysProblem(sys) && (
@@ -7273,7 +7426,7 @@ export function App() {
             onLanguage={changeLanguage}
             onSettings={() => setSettings("general")}
             onModels={() => setAccounts(true)}
-            onShortcuts={() => setHelp(true)}
+            onShortcuts={() => setSettings("keybindings")}
             onTour={() => setTour(true)}
             onReport={() => void openReport({ task: task?.id ?? null })}
             onSignOut={servers.desktop ? servers.add : undefined}
@@ -7518,7 +7671,6 @@ export function App() {
           <IssuesPage side tasks={tasks} multi={mp} onOpenTask={todoProps.onOpen} flash={flash} onBack={() => setSide(false)} />
         </SidePane>
       )}
-      {help && <Help server={server} caps={caps} whatsapp={waOn} onClose={() => setHelp(false)} />}
       {addingProvider && <ProviderWizard onClose={() => (setAddingProvider(false), void refreshModels())} />}
       {report && (
         <BugReport
@@ -7636,6 +7788,7 @@ export function App() {
           setPhoneChat(true);
         }}
       />
+      <ClipToast flash={flash} />
       {toast && <Toast toast={toast} onUndo={() => { setToast(null); void undo(); }} onOpen={toastOpen} onNext={toastNext} />}
       {updFeed && !updHidden && !(updateReady && updFeed.phase !== "failed") && (
         <UpdatePanel
