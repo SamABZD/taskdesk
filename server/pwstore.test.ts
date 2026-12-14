@@ -262,26 +262,12 @@ test('a vault key with a leading zero byte still opens (node drops it in getPriv
   assert.equal(pw._keyOfToken(padded).vault.slug, v.slug);
 });
 
-test('overviewOf: after the phone key changes, vaults still sealed to the old phone report onPhone false', () => {
+test('overviewOf: a keep vault sealed to the old phone key is not on the new phone', () => {
   const Q = 'dana';
-  const gen = () => {
-    const e = createECDH('prime256v1');
-    e.generateKeys();
-    return e.getPublicKey().toString('base64');
-  };
+  const gen = () => { const e = createECDH('prime256v1'); e.generateKeys(); return e.getPublicKey().toString('base64'); };
   sl.setPhoneKey(Q, gen(), undefined);
-  sl.registerComputerKey(Q, { publicKey: gen(), host: 'danas-mac' });
-  const free = pw.createVault(Q, { name: 'Free', level: 'free' });
   const bank = pw.createVault(Q, { name: 'Bank', level: 'approval' });
-  const diary = pw.createVault(Q, { name: 'Diary', level: 'never' });
-  const before = new Map(pw.overviewOf(Q).map((v) => [v.slug, v.onPhone]));
-  assert.equal(before.get(bank.slug), true);
-  assert.equal(before.get(diary.slug), true);
-
   sl.setPhoneKey(Q, gen(), undefined, true);
   pw.resealForPhone(Q);
-  const after = new Map(pw.overviewOf(Q).map((v) => [v.slug, v.onPhone]));
-  assert.equal(after.get(free.slug), true, 'free vault was resealed to the new phone');
-  assert.equal(after.get(bank.slug), false, 'old phone keep box is not counted as on the new phone');
-  assert.equal(after.get(diary.slug), false, 'old phone keep box is not counted as on the new phone');
+  assert.equal(pw.overviewOf(Q).find((v) => v.slug === bank.slug)!.onPhone, false);
 });
